@@ -1,0 +1,21 @@
+services:
+  rag:
+    build: .
+    ports:
+      - "8000:8000"
+    environment:
+      # Read from the host environment or a .env file next to this compose file.
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:?set ANTHROPIC_API_KEY in .env}
+      MODEL: ${MODEL:-claude-opus-5}
+      EFFORT: ${EFFORT:-medium}
+      RETRIEVAL_MODE: ${RETRIEVAL_MODE:-hybrid}
+      API_HOST: 0.0.0.0
+    volumes:
+      # Your documents, editable from the host.
+      - ./data:/app/data
+      # Index + downloaded embedding model survive container rebuilds.
+      - rag-storage:/app/storage
+    restart: unless-stopped
+
+volumes:
+  rag-storage:

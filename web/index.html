@@ -1,0 +1,246 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>AI Document Q&amp;A Assistant</title>
+<style>
+  :root {
+    --bg: #f7f7f5; --panel: #ffffff; --ink: #1c1b19; --muted: #6b6a66;
+    --line: #e2e0dc; --accent: #b4552d; --accent-soft: #f6ece7; --code: #f2f1ee;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #17171a; --panel: #1f1f23; --ink: #eceae6; --muted: #9a9894;
+      --line: #303036; --accent: #e08a5f; --accent-soft: #2a211d; --code: #26262b;
+    }
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--bg); color: var(--ink);
+    font: 15px/1.6 ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+  }
+  header {
+    padding: 14px 20px; border-bottom: 1px solid var(--line);
+    background: var(--panel); display: flex; align-items: center; gap: 14px;
+    position: sticky; top: 0; z-index: 5; flex-wrap: wrap;
+  }
+  header h1 { font-size: 16px; margin: 0; font-weight: 650; letter-spacing: -0.01em; }
+  .stats { color: var(--muted); font-size: 13px; margin-right: auto; }
+  button, .filebtn {
+    font: inherit; font-size: 13px; padding: 6px 12px; border-radius: 7px;
+    border: 1px solid var(--line); background: var(--panel); color: var(--ink);
+    cursor: pointer;
+  }
+  button:hover, .filebtn:hover { border-color: var(--accent); color: var(--accent); }
+  button:disabled { opacity: .5; cursor: not-allowed; }
+  #file { display: none; }
+
+  main { max-width: 900px; margin: 0 auto; padding: 22px 20px 140px; }
+  .msg { margin-bottom: 22px; }
+  .role { font-size: 12px; text-transform: uppercase; letter-spacing: .07em; color: var(--muted); margin-bottom: 6px; }
+  .bubble { white-space: pre-wrap; word-wrap: break-word; }
+  .user .bubble {
+    background: var(--accent-soft); border-left: 3px solid var(--accent);
+    padding: 10px 14px; border-radius: 0 8px 8px 0;
+  }
+  .sources { margin-top: 10px; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
+  .sources summary {
+    cursor: pointer; padding: 8px 12px; font-size: 13px; color: var(--muted);
+    background: var(--panel); user-select: none;
+  }
+  .src { padding: 10px 12px; border-top: 1px solid var(--line); font-size: 13px; }
+  .src b { color: var(--accent); }
+  .src p { margin: 5px 0 0; color: var(--muted); }
+  .tag {
+    font-size: 11px; color: var(--muted); border: 1px solid var(--line);
+    padding: 1px 6px; border-radius: 999px; margin-left: 6px;
+  }
+  code { background: var(--code); padding: 1px 5px; border-radius: 4px; font-size: 13px; }
+
+  footer {
+    position: fixed; bottom: 0; left: 0; right: 0; background: var(--panel);
+    border-top: 1px solid var(--line); padding: 12px 20px;
+  }
+  .composer { max-width: 900px; margin: 0 auto; display: flex; gap: 10px; }
+  textarea {
+    flex: 1; resize: none; font: inherit; padding: 10px 12px; border-radius: 8px;
+    border: 1px solid var(--line); background: var(--bg); color: var(--ink);
+    min-height: 44px; max-height: 160px;
+  }
+  textarea:focus { outline: 2px solid var(--accent); outline-offset: -1px; }
+  .hint { max-width: 900px; margin: 6px auto 0; font-size: 12px; color: var(--muted); }
+  .err { color: #c0392b; }
+  .cursor::after { content: "▍"; color: var(--accent); animation: blink 1s steps(2) infinite; }
+  @keyframes blink { 50% { opacity: 0; } }
+</style>
+</head>
+<body>
+<header>
+  <h1>AI Document Q&amp;A</h1>
+  <span class="stats" id="stats">loading…</span>
+  <label class="filebtn" for="file">Upload docs</label>
+  <input type="file" id="file" multiple accept=".pdf,.txt,.md,.markdown,.docx" />
+  <button id="reset">New chat</button>
+</header>
+
+<main id="thread"></main>
+
+<footer>
+  <div class="composer">
+    <textarea id="q" placeholder="Ask something about your documents…" rows="1"></textarea>
+    <button id="send">Send</button>
+  </div>
+  <div class="hint" id="hint">Answers are grounded in the indexed documents and cite their sources.</div>
+</footer>
+
+<script>
+const thread = document.getElementById('thread');
+const box = document.getElementById('q');
+const sendBtn = document.getElementById('send');
+const hint = document.getElementById('hint');
+let history = [];
+let busy = false;
+
+const esc = s => s.replace(/[&<>]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]));
+
+async function loadStats() {
+  try {
+    const r = await fetch('/stats');
+    const d = await r.json();
+    document.getElementById('stats').textContent =
+      `${d.chunks} chunks · ${d.documents} documents · ${d.retrieval_mode} retrieval`;
+  } catch { document.getElementById('stats').textContent = 'index unavailable'; }
+}
+
+function addMessage(role, text) {
+  const wrap = document.createElement('div');
+  wrap.className = 'msg ' + role;
+  wrap.innerHTML = `<div class="role">${role === 'user' ? 'You' : 'Claude'}</div>
+                    <div class="bubble"></div>`;
+  wrap.querySelector('.bubble').textContent = text;
+  thread.appendChild(wrap);
+  window.scrollTo(0, document.body.scrollHeight);
+  return wrap;
+}
+
+function renderSources(wrap, sources) {
+  if (!sources.length) return;
+  const det = document.createElement('details');
+  det.className = 'sources';
+  det.innerHTML = `<summary>${sources.length} retrieved excerpts</summary>` +
+    sources.map(s => `
+      <div class="src">
+        <b>[${s.number}]</b> ${esc(s.source)}${s.page ? ' · p.' + s.page : ''}
+        <span class="tag">${esc(s.matched)}</span>
+        <span class="tag">score ${s.score.toFixed(4)}</span>
+        <p>${esc(s.excerpt)}…</p>
+      </div>`).join('');
+  wrap.appendChild(det);
+}
+
+async function ask(question) {
+  if (busy) return;
+  busy = true; sendBtn.disabled = true; hint.className = 'hint';
+  addMessage('user', question);
+  const wrap = addMessage('assistant', '');
+  const bubble = wrap.querySelector('.bubble');
+  bubble.classList.add('cursor');
+  let answer = '';
+
+  try {
+    const res = await fetch('/ask/stream', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ question, history })
+    });
+    if (!res.ok) {
+      const detail = await res.json().catch(() => ({ detail: res.statusText }));
+      throw new Error(detail.detail || 'request failed');
+    }
+
+    // Minimal SSE reader: events are separated by a blank line.
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = '';
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      const frames = buffer.split('\n\n');
+      buffer = frames.pop();
+      for (const frame of frames) {
+        const evLine = frame.match(/^event: (.+)$/m);
+        const dataLine = frame.match(/^data: (.+)$/m);
+        if (!evLine || !dataLine) continue;
+        const payload = JSON.parse(dataLine[1]);
+        if (evLine[1] === 'sources') renderSources(wrap, payload.sources);
+        else if (evLine[1] === 'token') {
+          answer += payload.text;
+          bubble.textContent = answer;
+          window.scrollTo(0, document.body.scrollHeight);
+        } else if (evLine[1] === 'error') {
+          hint.className = 'hint err';
+          hint.textContent = payload.detail;
+        }
+      }
+    }
+    history.push({ role: 'user', content: question });
+    history.push({ role: 'assistant', content: answer });
+  } catch (e) {
+    hint.className = 'hint err';
+    hint.textContent = e.message;
+    bubble.textContent = answer || '(no answer)';
+  } finally {
+    bubble.classList.remove('cursor');
+    busy = false; sendBtn.disabled = false; box.focus();
+  }
+}
+
+function submit() {
+  const question = box.value.trim();
+  if (!question) return;
+  box.value = ''; box.style.height = 'auto';
+  ask(question);
+}
+
+sendBtn.onclick = submit;
+box.addEventListener('keydown', e => {
+  if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); submit(); }
+});
+box.addEventListener('input', () => {
+  box.style.height = 'auto';
+  box.style.height = Math.min(box.scrollHeight, 160) + 'px';
+});
+
+document.getElementById('reset').onclick = () => {
+  history = []; thread.innerHTML = '';
+  hint.className = 'hint';
+  hint.textContent = 'New chat started.';
+};
+
+document.getElementById('file').onchange = async (e) => {
+  const files = [...e.target.files];
+  if (!files.length) return;
+  hint.className = 'hint';
+  hint.textContent = `Uploading and indexing ${files.length} file(s)…`;
+  const form = new FormData();
+  files.forEach(f => form.append('files', f));
+  try {
+    const res = await fetch('/documents', { method: 'POST', body: form });
+    const d = await res.json();
+    if (!res.ok) throw new Error(d.detail || 'upload failed');
+    hint.textContent = `Indexed ${d.saved.join(', ')} — ${d.indexed_chunks} new chunks.`;
+    loadStats();
+  } catch (err) {
+    hint.className = 'hint err';
+    hint.textContent = err.message;
+  }
+  e.target.value = '';
+};
+
+loadStats();
+box.focus();
+</script>
+</body>
+</html>

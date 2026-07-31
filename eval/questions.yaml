@@ -1,0 +1,140 @@
+# Retrieval + answer evaluation set for the sample corpus in data/.
+#
+# expected_source   : the document that actually contains the answer
+# expected_keywords : strings that must appear in the retrieved text for the
+#                     answer to be derivable (checked case-insensitively)
+# kind              : lexical  — answer hinges on an exact token (favours BM25)
+#                     semantic — question is worded unlike the document (favours vectors)
+#                     mixed    — both matter
+#
+# Replace these with questions about your own documents before quoting any
+# number from this harness.
+
+- question: How long must a canary deployment soak before it can be promoted to production?
+  expected_source: engineering_handbook.md
+  expected_keywords: ["canary", "2 hours"]
+  kind: mixed
+
+- question: What happens if the canary error rate goes too far above baseline?
+  expected_source: engineering_handbook.md
+  expected_keywords: ["rolls back", "0.5 percentage points"]
+  kind: semantic
+
+- question: How many approvals does a pull request touching billing code need?
+  expected_source: engineering_handbook.md
+  expected_keywords: ["two", "billing"]
+  kind: mixed
+
+- question: When do on-call rotations hand over?
+  expected_source: engineering_handbook.md
+  expected_keywords: ["Wednesday", "10:00"]
+  kind: semantic
+
+- question: What is a SEV2 incident?
+  expected_source: engineering_handbook.md
+  expected_keywords: ["SEV2", "Major feature unavailable"]
+  kind: lexical
+
+- question: What happens when a service uses up its error budget?
+  expected_source: engineering_handbook.md
+  expected_keywords: ["feature work stops", "reliability"]
+  kind: semantic
+
+- question: What does the error code order_not_cancellable mean?
+  expected_source: api_reference.md
+  expected_keywords: ["order_not_cancellable", "shipped"]
+  kind: lexical
+
+- question: What is returned when a test token is used against production?
+  expected_source: api_reference.md
+  expected_keywords: ["invalid_token_environment"]
+  kind: lexical
+
+- question: How many requests per minute does the Growth plan allow?
+  expected_source: api_reference.md
+  expected_keywords: ["Growth", "600"]
+  kind: mixed
+
+- question: How do I stop the same order being created twice if my request retries?
+  expected_source: api_reference.md
+  expected_keywords: ["Idempotency-Key", "24 hours"]
+  kind: semantic
+
+- question: Why does the orders list endpoint not support offset pagination?
+  expected_source: api_reference.md
+  expected_keywords: ["cursor", "skip"]
+  kind: semantic
+
+- question: How should webhook signatures be verified?
+  expected_source: api_reference.md
+  expected_keywords: ["HMAC-SHA256", "raw"]
+  kind: mixed
+
+- question: Can engineers have permanent access to the production database?
+  expected_source: security_policy.md
+  expected_keywords: ["time-boxed", "4 hours"]
+  kind: semantic
+
+- question: How long are application logs kept?
+  expected_source: security_policy.md
+  expected_keywords: ["Application logs", "90 days"]
+  kind: mixed
+
+- question: Is SMS allowed as a second authentication factor?
+  expected_source: security_policy.md
+  expected_keywords: ["SMS is not accepted"]
+  kind: lexical
+
+- question: What is the deadline for telling regulators about a data breach?
+  expected_source: security_policy.md
+  expected_keywords: ["72 hours", "Regulatory notification"]
+  kind: mixed
+
+- question: What should I do if I accidentally commit a password to a repo?
+  expected_source: security_policy.md
+  expected_keywords: ["compromised", "rotate"]
+  kind: semantic
+
+# The runbook and the handbook both discuss on-call and incidents. These
+# questions separate "general policy" from "what do I type right now", which is
+# where a single-document corpus stops being a useful test.
+
+- question: The orders error rate alert just fired. What do I check first?
+  expected_source: oncall_runbook.md
+  expected_keywords: ["deploy timeline", "rollback"]
+  kind: semantic
+
+- question: How do I roll back the orders service?
+  expected_source: oncall_runbook.md
+  expected_keywords: ["deployctl rollback orders", "--to-previous"]
+  kind: lexical
+
+- question: Are database migrations reverted when I roll back?
+  expected_source: oncall_runbook.md
+  expected_keywords: ["not", "backwards compatible"]
+  kind: mixed
+
+- question: Can I purge the fulfilment queue to clear a backlog?
+  expected_source: oncall_runbook.md
+  expected_keywords: ["Do not purge", "stuck"]
+  kind: semantic
+
+- question: How many replicas can the fulfilment worker scale to?
+  expected_source: oncall_runbook.md
+  expected_keywords: ["12 replicas", "connection pool"]
+  kind: mixed
+
+- question: When should I wake up the service owner during an incident?
+  expected_source: oncall_runbook.md
+  expected_keywords: ["data loss", "45 minutes"]
+  kind: semantic
+
+- question: What is the compensation for being on call?
+  expected_source: engineering_handbook.md
+  expected_keywords: ["day off in lieu", "overtime"]
+  kind: semantic
+
+- question: What causes the OrdersQueueBacklog alert to fire?
+  expected_source: oncall_runbook.md
+  expected_keywords: ["OrdersQueueBacklog", "10,000"]
+  kind: lexical
