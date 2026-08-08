@@ -5,7 +5,7 @@ them, with a citation on every claim. PDFs, Word files, Markdown and plain text
 go in; a cited answer comes out.
 
 Built with **LangChain** (loading and chunking), **FAISS** (vector search),
-**FastEmbed/ONNX** (embeddings, CPU-only) and **Claude** (answer generation).
+**FastEmbed/ONNX** (embeddings, CPU-only) and **Gemini** (answer generation).
 
 ```
                   ┌──────────────────────── ingest ────────────────────────┐
@@ -19,7 +19,7 @@ Built with **LangChain** (loading and chunking), **FAISS** (vector search),
                                           MMR de-duplication ◄┘      ▼
                                                     │        top-k excerpts
                                                     ▼
-                             Claude ◄── grounded prompt + numbered context
+                             Gemini ◄── grounded prompt + numbered context
                                                     │
                                                     ▼
                                     answer with [n] citations → source, page
@@ -31,7 +31,7 @@ Built with **LangChain** (loading and chunking), **FAISS** (vector search),
 ## Quickstart
 
 ```bash
-cd /mnt/shared/rag_project
+cd rag_project
 
 make install                  # venv + dependencies + .env
 # put your documents in data/  (four sample docs are already there)
@@ -42,13 +42,13 @@ make chat                     # conversational Q&A  (needs an API key)
 make serve                    # web UI at http://127.0.0.1:8000
 ```
 
-Only answer *generation* needs an Anthropic API key. Ingestion and retrieval run
+Only answer *generation* needs a Gemini API key. Ingestion and retrieval run
 entirely locally, so you can index and search documents offline and for free.
 
-Add your key to `.env`:
+Add your key to `.env` (a free one is available at aistudio.google.com/apikey):
 
 ```
-ANTHROPIC_API_KEY=sk-ant-...
+GEMINI_API_KEY=...
 ```
 
 The first `make ingest` downloads the embedding model (~130 MB) into
@@ -137,7 +137,7 @@ The point of `eval/` is that retrieval claims should be measured, not asserted.
 
 ```bash
 make eval              # retrieval metrics, no API calls
-make eval-answers      # also generates answers and has Claude grade them
+make eval-answers      # also generates answers and has Gemini grade them
 ```
 
 It compares four configurations on the same question set and reports:
@@ -193,11 +193,9 @@ Everything is set in `.env` (see `.env.example`); defaults work without one.
 
 | Variable          | Default                  | Notes                                            |
 |-------------------|--------------------------|--------------------------------------------------|
-| `ANTHROPIC_API_KEY` | —                      | Needed only for answering, not for indexing      |
-| `MODEL`           | `claude-opus-5`          | Any current Claude model                          |
-| `EFFORT`          | `medium`                 | `low`…`max` — reasoning depth vs cost and latency |
+| `GEMINI_API_KEY`  | —                        | Needed only for answering, not for indexing      |
+| `MODEL`           | `gemini-3.6-flash`       | Any current Gemini model                          |
 | `MAX_TOKENS`      | `8000`                   | Caps thinking + answer together                   |
-| `ENABLE_FALLBACKS`| `true`                   | Retry on another model if a classifier declines   |
 | `CHUNK_SIZE`      | `900`                    | Characters per chunk                              |
 | `CHUNK_OVERLAP`   | `150`                    | Overlap between adjacent chunks                   |
 | `EMBEDDING_MODEL` | `BAAI/bge-small-en-v1.5` | 384-dim, runs on CPU via ONNX                     |
@@ -226,10 +224,10 @@ that is the difference between the project running and not running.
 deletion (needed for incremental re-ingest), an index that can be inspected in a
 text editor, and no dependency on unpickling arbitrary objects at load time.
 
-**The Anthropic SDK directly for generation.** LangChain does the document
+**The google-genai SDK directly for generation.** LangChain does the document
 loading and chunking; the model call itself is explicit, which keeps prompt
-shape, streaming, citation parsing and refusal handling visible instead of
-buried in a chain.
+shape, streaming, citation parsing and safety-block handling visible instead
+of buried in a chain.
 
 **Flat index.** `IndexFlatIP` is exact and needs no training step. Approximate
 indexes (IVF, HNSW) only start paying off in the hundreds of thousands of
@@ -248,7 +246,7 @@ app/
   vectorstore.py  FAISS index + JSON records, per-file delete, persistence
   retriever.py    dense + BM25, reciprocal rank fusion, MMR
   prompts.py      grounding prompt, context formatting, query condensing
-  generation.py   Anthropic calls, streaming, citations, refusal handling
+  generation.py   Gemini calls, streaming, citations, safety-block handling
   rag.py          pipeline orchestration + chat session
   cli.py          ingest / ask / chat / search / stats / serve
   api.py          FastAPI: REST + SSE streaming + uploads
@@ -268,9 +266,9 @@ make test     # 48 tests, ~0.5s, no API key or network required
 ```
 
 The retrieval tests run against a deterministic fake embedder, so they are fast
-and do not download a model. The generation tests stub the Anthropic SDK and
-assert on the request that would be sent, the citation parsing, refusal
-handling, and the credential-error paths.
+and do not download a model. The generation tests stub the google-genai SDK
+and assert on the request that would be sent, the citation parsing,
+safety-block handling, and the credential/quota-error paths.
 
 ---
 

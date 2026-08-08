@@ -121,19 +121,20 @@ def evaluate_config(
 
 
 def judge_answers(questions: list[dict], settings, k: int) -> dict:
-    """Generate answers and have Claude grade them against the retrieved context.
+    """Generate answers and have Gemini grade them against the retrieved context.
 
     A separate judging call is not a rigorous benchmark, but it catches the
     failures that retrieval metrics miss: correct chunks retrieved, wrong answer
     written; answers with no citations; hallucinated specifics.
     """
-    import anthropic
+    from google import genai
+    from google.genai import types
 
     from app.generation import generate_answer
     from app.rag import RAGPipeline
 
     pipeline = RAGPipeline(settings)
-    client = anthropic.Anthropic(api_key=settings.anthropic_api_key or None)
+    client = genai.Client(api_key=settings.gemini_api_key)
 
     rubric = (
         "You are grading a document question-answering system.\n"
@@ -161,25 +162,25 @@ def judge_answers(questions: list[dict], settings, k: int) -> dict:
             f"[{i}] {c.record.citation()}\n{c.record.text}"
             for i, c in enumerate(chunks, start=1)
         )
-        with client.messages.stream(
+        verdict = client.models.generate_content(
             model=settings.model,
-            max_tokens=2000,
-            thinking={"type": "adaptive"},
-            output_config={"effort": "low"},
-            system=rubric,
-            messages=[
+            contents=[
                 {
                     "role": "user",
-                    "content": (
-                        f"CONTEXT:\n{context}\n\nQUESTION: {item['question']}\n\n"
-                        f"ANSWER: {answer.text}"
-                    ),
+                    "parts": [{
+                        "text": (
+                            f"CONTEXT:\n{context}\n\nQUESTION: {item['question']}\n\n"
+                            f"ANSWER: {answer.text}"
+                        ),
+                    }],
                 }
             ],
-        ) as stream:
-            verdict = stream.get_final_message()
+            config=types.GenerateContentConfig(
+                system_instruction=rubric, max_output_tokens=2000
+            ),
+        )
 
-        text = "".join(b.text for b in verdict.content if b.type == "text")
+        text = verdict.text or ""
         try:
             start, end = text.find("{"), text.rfind("}") + 1
             parsed = json.loads(text[start:end])

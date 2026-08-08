@@ -43,13 +43,15 @@ class Settings(BaseSettings):
     mmr_lambda: float = 0.5
 
     # --- generation ---
-    anthropic_api_key: str | None = None
-    model: str = "claude-opus-5"
+    gemini_api_key: str | None = None
+    # Pinned to a concrete model, not the "-latest" alias: reproducible
+    # behaviour matters more here than picking up a silent model swap.
+    model: str = "gemini-3.6-flash"
+    # Gemini's flash-tier models reason internally before emitting visible
+    # text (billed as thoughts_token_count) and count that against the same
+    # budget as the answer itself — this has to stay generous or a request
+    # can exhaust its budget on thinking and return empty text.
     max_tokens: int = 8000
-    # low | medium | high | xhigh | max
-    effort: str = "medium"
-    # Ask Claude to retry on another model if a safety classifier declines.
-    enable_fallbacks: bool = True
     # Number of previous turns replayed into a chat request.
     history_turns: int = 6
 

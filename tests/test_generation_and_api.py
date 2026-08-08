@@ -1,14 +1,14 @@
 """Tests for citation handling, history trimming, and the HTTP layer.
 
 No API calls are made: the generation functions are stubbed, so these tests
-cover our own logic rather than Anthropic's.
+cover our own logic rather than Gemini's.
 """
 
 from __future__ import annotations
 
 from fastapi.testclient import TestClient
 
-from app.generation import Answer, Citation, _history_messages, extract_citations
+from app.generation import Answer, Citation, _history_contents, extract_citations
 from app.retriever import RetrievedChunk
 from app.vectorstore import ChunkRecord
 
@@ -65,7 +65,7 @@ def test_history_is_trimmed_to_recent_turns():
         for i in range(10)
     ]
 
-    trimmed = _history_messages(history, turns=2)
+    trimmed = _history_contents(history, turns=2)
 
     assert len(trimmed) == 4
     assert trimmed[0]["role"] == "user", "history must start on a user turn"
@@ -78,7 +78,7 @@ def test_history_dropping_orphan_assistant_turn():
         {"role": "assistant", "content": "a"},
     ]
 
-    trimmed = _history_messages(history, turns=1)
+    trimmed = _history_contents(history, turns=1)
 
     assert trimmed[0]["role"] == "user"
 
@@ -86,7 +86,22 @@ def test_history_dropping_orphan_assistant_turn():
 def test_zero_history_turns_disables_replay():
     history = [{"role": "user", "content": "q"}, {"role": "assistant", "content": "a"}]
 
-    assert _history_messages(history, turns=0) == []
+    assert _history_contents(history, turns=0) == []
+
+
+def test_history_reshapes_to_gemini_contents_format():
+    """Gemini's contents use {role, parts} and "model" instead of "assistant"."""
+    history = [
+        {"role": "user", "content": "q"},
+        {"role": "assistant", "content": "a"},
+    ]
+
+    contents = _history_contents(history, turns=1)
+
+    assert contents == [
+        {"role": "user", "parts": [{"text": "q"}]},
+        {"role": "model", "parts": [{"text": "a"}]},
+    ]
 
 
 # --- HTTP ------------------------------------------------------------
@@ -109,7 +124,7 @@ def test_ask_endpoint_returns_answer_and_sources(monkeypatch):
             text="Canary soaks for two hours [1].",
             citations=[Citation(number=1, source="a.md", page=3, text="first excerpt")],
             chunks=chunks,
-            model="claude-opus-5",
+            model="gemini-3.6-flash",
             input_tokens=100,
             output_tokens=20,
         ),

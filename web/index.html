@@ -116,7 +116,7 @@ async function loadStats() {
 function addMessage(role, text) {
   const wrap = document.createElement('div');
   wrap.className = 'msg ' + role;
-  wrap.innerHTML = `<div class="role">${role === 'user' ? 'You' : 'Claude'}</div>
+  wrap.innerHTML = `<div class="role">${role === 'user' ? 'You' : 'Gemini'}</div>
                     <div class="bubble"></div>`;
   wrap.querySelector('.bubble').textContent = text;
   thread.appendChild(wrap);
