@@ -5,9 +5,8 @@ services:
       - "8000:8000"
     environment:
       # Read from the host environment or a .env file next to this compose file.
-      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:?set ANTHROPIC_API_KEY in .env}
-      MODEL: ${MODEL:-claude-opus-5}
-      EFFORT: ${EFFORT:-medium}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:?set GEMINI_API_KEY in .env}
+      MODEL: ${MODEL:-gemini-3.6-flash}
       RETRIEVAL_MODE: ${RETRIEVAL_MODE:-hybrid}
       API_HOST: 0.0.0.0
     volumes:

@@ -1,0 +1,27 @@
+{
+  "family": "ragqa-migrate",
+  "requiresCompatibilities": ["FARGATE"],
+  "networkMode": "awsvpc",
+  "cpu": "256",
+  "memory": "512",
+  "executionRoleArn": "arn:aws:iam::<ACCOUNT_ID>:role/ragqa-ecs-execution",
+  "containerDefinitions": [
+    {
+      "name": "migrate",
+      "image": "<IMAGE>",
+      "essential": true,
+      "command": ["rag-admin", "migrate"],
+      "secrets": [
+        { "name": "ADMIN_DATABASE_URL", "valueFrom": "arn:aws:secretsmanager:<REGION>:<ACCOUNT_ID>:secret:ragqa/admin-database-url" }
+      ],
+      "logConfiguration": {
+        "logDriver": "awslogs",
+        "options": {
+          "awslogs-group": "/ecs/ragqa-migrate",
+          "awslogs-region": "<REGION>",
+          "awslogs-stream-prefix": "migrate"
+        }
+      }
+    }
+  ]
+}

@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "ai-doc-qa"
-version = "1.0.0"
+version = "2.0.0"
 description = "AI Document Q&A Assistant — a RAG chatbot over your own documents"
 readme = "README.md"
 requires-python = ">=3.10"
@@ -29,16 +29,22 @@ dependencies = [
     "python-dotenv>=1.0.0",
     "pydantic-settings>=2.4.0",
     "PyYAML>=6.0",
+    "psycopg[binary,pool]>=3.2",
+    "pgvector>=0.3.0",
+    "aio-pika>=9.4",
+    "redis>=5.0",
 ]
 
 [project.optional-dependencies]
-dev = ["pytest>=8.0", "httpx>=0.27"]
+dev = ["pytest>=8.0", "httpx>=0.27", "anyio>=4.0"]
 
 [project.scripts]
 rag = "app.cli:main"
+rag-admin = "app.service.admin:main"
+rag-worker = "app.service.worker:main"
 
 [tool.setuptools]
-packages = ["app"]
+packages = ["app", "app.service"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

@@ -1,5 +1,10 @@
 # AI Document Q&A Assistant (RAG Chatbot)
 
+Runs two ways: as a **local tool** over your own folder of documents, or as a
+**multi-tenant service** (FastAPI, PostgreSQL + pgvector with Row-Level
+Security, RabbitMQ ingestion workers, Redis rate limiting, AWS ECS). The
+service mode is described [below](#multi-tenant-service-mode).
+
 Ask questions about your own documents and get answers that are grounded in
 them, with a citation on every claim. PDFs, Word files, Markdown and plain text
 go in; a cited answer comes out.
@@ -187,6 +192,153 @@ are for.
 
 ---
 
+## Multi-tenant service mode
+
+Everything above describes the **local mode**: one person, one FAISS index on
+disk. `app/service/` runs the same pipeline as a **multi-tenant service**:
+
+```
+ client ──X-API-Key──► FastAPI (ECS service: api)
+                         │  auth: SHA-256(key) → tenant      (resolve_api_key, SECURITY DEFINER)
+                         │  rate limit: token bucket          (Redis, atomic Lua)
+                         │  every query: SET LOCAL app.tenant_id → Row-Level Security
+                         │
+         upload ─────────┼──► documents + blob (Postgres) ──► RabbitMQ  ingest.jobs
+                         │                                         │
+                         │                     ECS service: worker ◄┘  chunk → embed → write once
+                         │                                         │   fail → ingest.retry.{2s,4s,8s,16s}
+                         │                                         └── give up → ingest.dead (DLQ)
+                         │
+         ask ────────────┴──► pgvector (cosine, HNSW) + BM25 ──► RRF + MMR ──► Gemini ──SSE──► client
+```
+
+### Tenant isolation: Row-Level Security, not WHERE clauses
+
+`migrations/001_multi_tenant.sql` puts `tenant_id` on `documents`,
+`document_blobs` and `chunks`, enables **and forces** RLS on all three, and
+adds one policy per table: `tenant_id = current_tenant_id()`, for reads
+(`USING`) and writes (`WITH CHECK`).
+
+- The API and worker connect as `rag_app`, which owns nothing and has no
+  `BYPASSRLS`. Owners and superusers skip RLS; the app role cannot.
+- The tenant is set per transaction with `set_config('app.tenant_id', …, true)`.
+  It dies with the transaction, so a pooled connection never carries one
+  request's tenant into the next.
+- `current_tenant_id()` is `NULL` when unset, so a forgotten tenant returns
+  zero rows instead of everyone's: **isolation fails closed**.
+- `rag_app` cannot read `api_keys` or `tenants` at all. Keys are resolved by a
+  `SECURITY DEFINER` function that returns a tenant id for a key hash and
+  nothing else. Only SHA-256 hashes of keys are stored.
+- Another tenant's document id gets a 404, the same as a missing one.
+
+`tests/service/test_rls_isolation.py` checks all of this against a real
+PostgreSQL as the app role: cross-tenant reads, writes, moves, updates and
+deletes are refused, unset tenant sees nothing, no leakage through a pool of
+size one, and hybrid retrieval (including the in-process BM25 cache) never
+returns another tenant's chunk. Removing the `ENABLE ROW LEVEL SECURITY` lines
+from the migration makes 8 of those tests fail.
+
+### Ingestion: at-least-once delivery, exactly-once effect
+
+Uploads are stored, committed, then published to RabbitMQ; the HTTP call
+returns `202` with the document id. Workers consume with a prefetch limit.
+Duplicate work is stopped at three points:
+
+1. **Upload**: `UNIQUE (tenant_id, content_hash)` on the SHA-256 of the bytes.
+   The same file uploaded twice is one document and one job.
+2. **Worker start**: the document row is locked; a document already `ready`
+   for that hash is acked and skipped. A redelivered message is a no-op.
+3. **Worker write**: old chunks are deleted and new ones inserted in the same
+   transaction as the status change, under a re-checked row lock, so two
+   workers racing on one job cannot both write.
+
+Failures are routed, never dropped. Transient errors go to a per-delay retry
+queue (`x-message-ttl` dead-letters back to the main exchange), doubling each
+time up to a cap. One queue per delay, because RabbitMQ only expires messages
+at the head of a queue. Permanent errors (no extractable text) and exhausted
+retries go to `ingest.dead` with the attempt count and error in headers, and the
+document is marked `failed`. `POST /v1/documents/{id}/reprocess` re-queues it.
+
+### Retrieval and streaming
+
+Dense candidates come from pgvector (`<=>` cosine, HNSW index); keyword
+candidates from BM25 over the tenant's chunks; both are fused with the same
+weighted RRF and MMR as local mode. `/v1/ask/stream` sends `sources` first,
+then `token`s, then `done` with a server-measured `ttft_ms`, and a
+`Server-Timing: retrieval;dur=…` header.
+
+### Rate limiting
+
+A Redis token bucket per tenant (`tenants.rate_limit_per_min`, burst of 10 s
+worth). The read-refill-spend step is one Lua script, so API replicas cannot
+both spend the last token, and it uses Redis time, so task clock skew does not
+matter. Over the limit returns `429` with `Retry-After`. If Redis is down, the
+API logs it and lets requests through rather than failing every request.
+
+### Running it
+
+```bash
+make service-up                              # Docker: Postgres+pgvector, RabbitMQ, Redis, API, worker
+docker compose -f docker-compose.service.yml run --rm migrate rag-admin create-tenant acme
+docker compose -f docker-compose.service.yml run --rm migrate rag-admin issue-key acme   # shown once
+
+curl -H "X-API-Key: rdq_..." -F files=@data/api_reference.md localhost:8000/v1/documents
+curl -H "X-API-Key: rdq_..." -H 'Content-Type: application/json' \
+     -d '{"question":"When can an order be cancelled?"}' localhost:8000/v1/ask/stream
+
+make service-test                            # whole suite against the real services
+make loadtest KEY=rdq_...                    # k6: search latency + time-to-first-token
+```
+
+| Method   | Path                              | Purpose                                     |
+|----------|-----------------------------------|---------------------------------------------|
+| `POST`   | `/v1/documents`                   | Upload; returns 202 and queues ingestion     |
+| `GET`    | `/v1/documents`, `/v1/documents/{id}` | Status, chunk count, attempts, last error |
+| `POST`   | `/v1/documents/{id}/reprocess`    | Re-queue a failed or stuck document          |
+| `DELETE` | `/v1/documents/{id}`              | Remove a document and its chunks             |
+| `POST`   | `/v1/search`                      | Retrieval only                               |
+| `POST`   | `/v1/ask`, `/v1/ask/stream`       | Cited answer, JSON or SSE                    |
+| `GET`    | `/health`, `/ready`               | Liveness, and readiness (database reachable) |
+
+### Deployment
+
+`deploy/ecs/` holds Fargate task definitions for the API, the worker and a
+one-off migration task; `.github/workflows/deploy.yml` (manual trigger, AWS
+via OIDC) builds the image, pushes to ECR, runs migrations, then rolls both
+services. `.github/workflows/ci.yml` runs the full suite against Postgres +
+pgvector, Redis and RabbitMQ service containers on every push and PR. See
+`deploy/README.md` for the AWS resources it expects (RDS, Amazon MQ,
+ElastiCache, Secrets Manager).
+
+### What is verified, and what is not yet
+
+| Claim | Status |
+|---|---|
+| Per-tenant API keys, RLS isolation | Tested against real PostgreSQL 16 + pgvector |
+| Idempotent RabbitMQ ingestion, backoff, DLQ | Tested against real PostgreSQL and RabbitMQ |
+| Hybrid pgvector + BM25, SSE streaming | Tested; ran end to end locally (API + worker + broker) |
+| Redis rate limiting | Tested against real Redis, including 50 concurrent hits |
+| ECS Fargate API + worker, RDS, deploy workflow | Written, **not yet run against an AWS account** |
+| Time to first token under 500 ms | k6 script and server-side measurement exist; **not yet measured**. TTFT is mostly the Gemini call, so it depends on the model and region, not only on this code |
+
+### Service-mode limitations
+
+- Raw uploads are stored in Postgres (`bytea`, 20 MB cap). At scale they belong
+  in S3, with the row holding the object key.
+- Jobs are published after the upload commits. If the broker is unreachable at
+  that moment the document stays `queued` until reprocessed; a transactional
+  outbox would close that gap.
+- BM25 is rebuilt in memory per tenant when the tenant's corpus changes. Fine
+  to tens of thousands of chunks per tenant, then it belongs in a search engine.
+- With RLS, the tenant filter is applied to HNSW's candidates, so a tiny tenant
+  in a huge shared index can get fewer than k results. `hnsw.ef_search` is
+  raised to compensate; pgvector 0.8's iterative scans or per-tenant partial
+  indexes are the stronger fixes.
+- The schema fixes vectors at 384 dimensions (`bge-small-en-v1.5`); a different
+  embedding model needs a migration, and the worker refuses to start otherwise.
+
+---
+
 ## Configuration
 
 Everything is set in `.env` (see `.env.example`); defaults work without one.
@@ -252,7 +404,12 @@ app/
   api.py          FastAPI: REST + SSE streaming + uploads
 web/index.html    single-page chat UI (no build step, no CDN)
 eval/             question set + evaluation harness
-tests/            48 tests, no network calls
+app/service/       multi-tenant service: API keys, RLS, RabbitMQ worker,
+                  Redis rate limiting, pgvector + BM25 retrieval
+migrations/       SQL schema and RLS policies
+deploy/           ECS Fargate task definitions
+loadtest/         k6 script (search latency, time-to-first-token)
+tests/            48 local-mode tests + 47 service tests
 data/             your documents (four samples included)
 storage/          index, manifest, model cache (git-ignored)
 ```
@@ -262,7 +419,8 @@ storage/          index, manifest, model cache (git-ignored)
 ## Testing
 
 ```bash
-make test     # 48 tests, ~0.5s, no API key or network required
+make test          # local-mode tests run anywhere; service tests skip without services
+make service-test  # everything, against real Postgres/pgvector, Redis and RabbitMQ
 ```
 
 The retrieval tests run against a deterministic fake embedder, so they are fast
@@ -282,9 +440,8 @@ safety-block handling, and the credential/quota-error paths.
   Header-aware splitting is the next improvement.
 - **The BM25 index is rebuilt in memory on load.** Fine to tens of thousands of
   chunks; beyond that it should be persisted or moved to a search engine.
-- **Single-process, single-user.** There is no auth on the API, no request
-  queueing, and no per-user document isolation. It is a local tool, not a
-  multi-tenant service.
+- **Local mode is single-process, single-user.** It has no auth and no
+  per-user isolation. For that, use the multi-tenant service mode above.
 
 ---
 

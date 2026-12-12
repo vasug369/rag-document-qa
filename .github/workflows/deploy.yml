@@ -1,0 +1,101 @@
+name: Deploy to ECS
+
+# Manual on purpose: nothing reaches AWS until someone presses the button.
+on:
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: GitHub environment holding the AWS variables
+        default: production
+
+permissions:
+  contents: read
+  id-token: write   # OIDC: no long-lived AWS keys in GitHub
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    environment: ${{ inputs.environment }}
+    env:
+      AWS_REGION: ${{ vars.AWS_REGION }}
+      ECR_REPOSITORY: ${{ vars.ECR_REPOSITORY }}        # e.g. ragqa
+      ECS_CLUSTER: ${{ vars.ECS_CLUSTER }}
+      API_SERVICE: ${{ vars.ECS_API_SERVICE }}
+      WORKER_SERVICE: ${{ vars.ECS_WORKER_SERVICE }}
+      SUBNETS: ${{ vars.ECS_SUBNETS }}                  # comma-separated
+      SECURITY_GROUPS: ${{ vars.ECS_SECURITY_GROUPS }}  # comma-separated
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - id: ecr
+        uses: aws-actions/amazon-ecr-login@v2
+
+      - name: Build and push image
+        id: image
+        env:
+          IMAGE: ${{ steps.ecr.outputs.registry }}/${{ env.ECR_REPOSITORY }}:${{ github.sha }}
+        run: |
+          docker build -t "$IMAGE" .
+          docker push "$IMAGE"
+          echo "uri=$IMAGE" >> "$GITHUB_OUTPUT"
+
+      - id: api-td
+        uses: aws-actions/amazon-ecs-render-task-definition@v1
+        with:
+          task-definition: deploy/ecs/api.task-definition.json
+          container-name: api
+          image: ${{ steps.image.outputs.uri }}
+
+      - id: worker-td
+        uses: aws-actions/amazon-ecs-render-task-definition@v1
+        with:
+          task-definition: deploy/ecs/worker.task-definition.json
+          container-name: worker
+          image: ${{ steps.image.outputs.uri }}
+
+      - id: migrate-td
+        uses: aws-actions/amazon-ecs-render-task-definition@v1
+        with:
+          task-definition: deploy/ecs/migrate.task-definition.json
+          container-name: migrate
+          image: ${{ steps.image.outputs.uri }}
+
+      - name: Register migration task definition
+        id: migrate-reg
+        run: |
+          arn=$(aws ecs register-task-definition --cli-input-json "file://${{ steps.migrate-td.outputs.task-definition }}" \
+                 --query 'taskDefinition.taskDefinitionArn' --output text)
+          echo "arn=$arn" >> "$GITHUB_OUTPUT"
+
+      # Migrations run once, as a one-off task, before any new code serves
+      # traffic. Migrations must stay backwards compatible with the running
+      # version for the length of the rollout.
+      - name: Run migrations
+        run: |
+          task=$(aws ecs run-task --cluster "$ECS_CLUSTER" --launch-type FARGATE \
+            --task-definition "${{ steps.migrate-reg.outputs.arn }}" \
+            --network-configuration "awsvpcConfiguration={subnets=[$SUBNETS],securityGroups=[$SECURITY_GROUPS],assignPublicIp=DISABLED}" \
+            --query 'tasks[0].taskArn' --output text)
+          aws ecs wait tasks-stopped --cluster "$ECS_CLUSTER" --tasks "$task"
+          code=$(aws ecs describe-tasks --cluster "$ECS_CLUSTER" --tasks "$task" \
+                 --query 'tasks[0].containers[0].exitCode' --output text)
+          test "$code" = "0" || { echo "migration failed with exit code $code"; exit 1; }
+
+      - uses: aws-actions/amazon-ecs-deploy-task-definition@v2
+        with:
+          task-definition: ${{ steps.api-td.outputs.task-definition }}
+          service: ${{ env.API_SERVICE }}
+          cluster: ${{ env.ECS_CLUSTER }}
+          wait-for-service-stability: true
+
+      - uses: aws-actions/amazon-ecs-deploy-task-definition@v2
+        with:
+          task-definition: ${{ steps.worker-td.outputs.task-definition }}
+          service: ${{ env.WORKER_SERVICE }}
+          cluster: ${{ env.ECS_CLUSTER }}
+          wait-for-service-stability: true
