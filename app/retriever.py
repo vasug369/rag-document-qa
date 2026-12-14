@@ -32,6 +32,65 @@ def tokenize(text: str) -> list[str]:
     return _TOKEN_RE.findall(text.lower())
 
 
+def fuse_ranks(
+    dense: list[tuple[int, float]],
+    keyword: list[tuple[int, float]],
+    dense_weight: float,
+) -> dict[int, dict]:
+    """Weighted Reciprocal Rank Fusion.
+
+    Fusing on *rank* rather than raw score sidesteps the fact that cosine
+    similarity and BM25 live on completely different, un-normalisable
+    scales — a hand-tuned score blend silently re-tunes itself every time
+    the corpus changes.
+
+    ``dense`` and ``keyword`` are best-first lists of (key, score); the key is
+    whatever identifies a chunk to the caller (a list position for the FAISS
+    store, a row id for Postgres).
+    """
+    fused: dict[int, dict] = {}
+    for rank, (key, _) in enumerate(dense):
+        entry = fused.setdefault(key, {"score": 0.0, "dense": None, "bm25": None})
+        entry["score"] += dense_weight / (RRF_K + rank + 1)
+        entry["dense"] = rank
+    for rank, (key, _) in enumerate(keyword):
+        entry = fused.setdefault(key, {"score": 0.0, "dense": None, "bm25": None})
+        entry["score"] += (1.0 - dense_weight) / (RRF_K + rank + 1)
+        entry["bm25"] = rank
+    return fused
+
+
+def mmr_select(
+    query_vector: np.ndarray, vectors: np.ndarray, k: int, lambda_: float
+) -> list[int]:
+    """Maximal Marginal Relevance: relevance minus redundancy.
+
+    Returns indices into ``vectors``. Without it, a query whose answer is
+    repeated across several documents burns the whole context window on
+    near-duplicate chunks.
+    """
+    n = len(vectors)
+    if n <= k:
+        return list(range(n))
+    relevance = vectors @ query_vector
+    similarity = vectors @ vectors.T
+
+    selected: list[int] = []
+    remaining = list(range(n))
+    while remaining and len(selected) < k:
+        if not selected:
+            best = max(remaining, key=lambda i: relevance[i])
+        else:
+            best = max(
+                remaining,
+                key=lambda i: lambda_ * relevance[i]
+                - (1 - lambda_) * max(similarity[i][j] for j in selected),
+            )
+        selected.append(best)
+        remaining.remove(best)
+    return selected
+
+
 @dataclass
 class RetrievedChunk:
     record: ChunkRecord
@@ -95,53 +154,15 @@ class Retriever:
         keyword: list[tuple[int, float]],
         dense_weight: float,
     ) -> dict[int, dict]:
-        """Weighted Reciprocal Rank Fusion.
-
-        Fusing on *rank* rather than raw score sidesteps the fact that cosine
-        similarity and BM25 live on completely different, un-normalisable
-        scales — a hand-tuned score blend silently re-tunes itself every time
-        the corpus changes.
-        """
-        fused: dict[int, dict] = {}
-        for rank, (position, _) in enumerate(dense):
-            entry = fused.setdefault(position, {"score": 0.0, "dense": None, "bm25": None})
-            entry["score"] += dense_weight / (RRF_K + rank + 1)
-            entry["dense"] = rank
-        for rank, (position, _) in enumerate(keyword):
-            entry = fused.setdefault(position, {"score": 0.0, "dense": None, "bm25": None})
-            entry["score"] += (1.0 - dense_weight) / (RRF_K + rank + 1)
-            entry["bm25"] = rank
-        return fused
+        return fuse_ranks(dense, keyword, dense_weight)
 
     def _mmr(
         self, query_vector: np.ndarray, positions: list[int], k: int, lambda_: float
     ) -> list[int]:
-        """Maximal Marginal Relevance: relevance minus redundancy.
-
-        Without it, a query whose answer is repeated across several documents
-        burns the whole context window on near-duplicate chunks.
-        """
         if len(positions) <= k:
             return positions
-
         vectors = self.store.vectors_for(positions)
-        relevance = vectors @ query_vector
-        similarity = vectors @ vectors.T
-
-        selected: list[int] = []
-        remaining = list(range(len(positions)))
-        while remaining and len(selected) < k:
-            if not selected:
-                best = max(remaining, key=lambda i: relevance[i])
-            else:
-                best = max(
-                    remaining,
-                    key=lambda i: lambda_ * relevance[i]
-                    - (1 - lambda_) * max(similarity[i][j] for j in selected),
-                )
-            selected.append(best)
-            remaining.remove(best)
-        return [positions[i] for i in selected]
+        return [positions[i] for i in mmr_select(query_vector, vectors, k, lambda_)]
 
     # --- public API ---------------------------------------------------
 

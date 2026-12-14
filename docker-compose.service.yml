@@ -1,0 +1,81 @@
+# Multi-tenant service mode, locally: Postgres + pgvector, RabbitMQ, Redis,
+# a one-shot migration, the API and the ingestion worker.
+#
+#   docker compose -f docker-compose.service.yml up --build
+#   docker compose -f docker-compose.service.yml run --rm migrate rag-admin create-tenant acme
+#   docker compose -f docker-compose.service.yml run --rm migrate rag-admin issue-key acme
+#
+# Local-only credentials below. In AWS these come from Secrets Manager
+# (see deploy/ecs/*.json).
+
+x-app-env: &app-env
+  DATABASE_URL: postgresql://rag_app:rag_app_local@postgres:5432/ragqa
+  ADMIN_DATABASE_URL: postgresql://postgres:postgres@postgres:5432/ragqa
+  RABBITMQ_URL: amqp://guest:guest@rabbitmq:5672/
+  REDIS_URL: redis://redis:6379/0
+  GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+  MODEL: ${MODEL:-gemini-3.6-flash}
+
+services:
+  postgres:
+    image: pgvector/pgvector:pg16
+    environment:
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: ragqa
+    ports: ["5432:5432"]
+    volumes: [pg-data:/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d ragqa"]
+      interval: 5s
+      retries: 20
+
+  rabbitmq:
+    image: rabbitmq:3.13-management
+    ports: ["5672:5672", "15672:15672"]
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 10s
+      retries: 12
+
+  redis:
+    image: redis:7-alpine
+    ports: ["6379:6379"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      retries: 20
+
+  migrate:
+    build: .
+    environment:
+      <<: *app-env
+      RAG_APP_PASSWORD: rag_app_local
+    command: ["sh", "-c", "rag-admin migrate && rag-admin app-login"]
+    depends_on:
+      postgres: { condition: service_healthy }
+
+  api:
+    build: .
+    environment:
+      <<: *app-env
+      API_HOST: 0.0.0.0
+    command: ["uvicorn", "app.service.api:app", "--host", "0.0.0.0", "--port", "8000"]
+    ports: ["8000:8000"]
+    volumes: [model-cache:/app/storage]
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+      rabbitmq: { condition: service_healthy }
+      redis: { condition: service_healthy }
+
+  worker:
+    build: .
+    environment: *app-env
+    command: ["python", "-m", "app.service.worker"]
+    volumes: [model-cache:/app/storage]
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+      rabbitmq: { condition: service_healthy }
+
+volumes:
+  pg-data:
+  model-cache:

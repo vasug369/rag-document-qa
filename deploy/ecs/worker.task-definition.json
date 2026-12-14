@@ -1,0 +1,36 @@
+{
+  "family": "ragqa-worker",
+  "requiresCompatibilities": ["FARGATE"],
+  "networkMode": "awsvpc",
+  "cpu": "2048",
+  "memory": "4096",
+  "runtimePlatform": { "cpuArchitecture": "X86_64", "operatingSystemFamily": "LINUX" },
+  "executionRoleArn": "arn:aws:iam::<ACCOUNT_ID>:role/ragqa-ecs-execution",
+  "taskRoleArn": "arn:aws:iam::<ACCOUNT_ID>:role/ragqa-worker-task",
+  "containerDefinitions": [
+    {
+      "name": "worker",
+      "image": "<IMAGE>",
+      "essential": true,
+      "command": ["python", "-m", "app.service.worker"],
+      "environment": [
+        { "name": "WORKER_PREFETCH", "value": "4" },
+        { "name": "INGEST_MAX_ATTEMPTS", "value": "5" },
+        { "name": "RETRY_BASE_DELAY_MS", "value": "2000" }
+      ],
+      "secrets": [
+        { "name": "DATABASE_URL", "valueFrom": "arn:aws:secretsmanager:<REGION>:<ACCOUNT_ID>:secret:ragqa/database-url" },
+        { "name": "RABBITMQ_URL", "valueFrom": "arn:aws:secretsmanager:<REGION>:<ACCOUNT_ID>:secret:ragqa/rabbitmq-url" }
+      ],
+      "stopTimeout": 120,
+      "logConfiguration": {
+        "logDriver": "awslogs",
+        "options": {
+          "awslogs-group": "/ecs/ragqa-worker",
+          "awslogs-region": "<REGION>",
+          "awslogs-stream-prefix": "worker"
+        }
+      }
+    }
+  ]
+}
